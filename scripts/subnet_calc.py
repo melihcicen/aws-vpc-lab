@@ -10,10 +10,30 @@ import sys
 
 
 AWS_RESERVED_HOSTS = 5
+# AWS only accepts VPC and subnet blocks between /16 and /28
+AWS_LARGEST_PREFIX = 16
+AWS_SMALLEST_PREFIX = 28
+
+
+def check_aws_prefix(prefix):
+    if not AWS_LARGEST_PREFIX <= prefix <= AWS_SMALLEST_PREFIX:
+        raise ValueError(f"/{prefix} is outside the AWS limit of /{AWS_LARGEST_PREFIX} to /{AWS_SMALLEST_PREFIX}")
+
+
+def next_free_subnet(base_cidr, used_cidrs, subnet_prefix=24):
+    """Return the first block inside base_cidr that overlaps nothing in used_cidrs, or None."""
+    check_aws_prefix(subnet_prefix)
+    used = [ipaddress.ip_network(c, strict=False) for c in used_cidrs]
+    for block in ipaddress.ip_network(base_cidr, strict=True).subnets(new_prefix=subnet_prefix):
+        if not any(block.overlaps(u) for u in used):
+            return str(block)
+    return None
 
 
 def build_vpc_layout(base_cidr, az_count=2, subnet_prefix=24):
     vpc = ipaddress.ip_network(base_cidr, strict=True)
+    check_aws_prefix(vpc.prefixlen)
+    check_aws_prefix(subnet_prefix)
     if subnet_prefix <= vpc.prefixlen:
         raise ValueError(f"subnet prefix /{subnet_prefix} must be smaller than VPC /{vpc.prefixlen}")
 
@@ -64,7 +84,13 @@ def main():
     parser.add_argument("--azs", type=int, default=2, help="number of AZs (default: 2)")
     parser.add_argument("--prefix", type=int, default=24, help="subnet prefix length (default: 24)")
     parser.add_argument("--check-overlap", nargs="+", help="optional list of CIDRs to check for overlap")
+    parser.add_argument("--next-free", nargs="*", metavar="USED", help="print the first free subnet given CIDRs in use")
     args = parser.parse_args()
+
+    if args.next_free is not None:
+        block = next_free_subnet(args.vpc, args.next_free, args.prefix)
+        print(block or f"no free /{args.prefix} left in {args.vpc}")
+        sys.exit(0 if block else 1)
 
     if args.check_overlap:
         hits = check_overlaps(args.check_overlap)
